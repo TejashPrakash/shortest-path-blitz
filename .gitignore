@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.pyc
+*.pyw
+.pytype/
+
+# Distribution
+*.egg-info/
+dist/
+build/
+
+# Make fun
+.makefun/
