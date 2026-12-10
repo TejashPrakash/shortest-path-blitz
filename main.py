@@ -1,34 +1,31 @@
+# SPDX-License-Identifier: MIT
 import os
 import sys
 from heapq import heappop, heappush
+
+INF = 10 ** 30
 
 
 def solve(inp, outp):
     with open(inp, "rb") as f:
         data = f.read()
-    it = iter(map(int, data.split()))
-    n = next(it)
-    m = next(it)
-    q = next(it)
+    ints = list(map(int, data.split()))
+    n, m, q = ints[0], ints[1], ints[2]
+    eend = 3 + 3 * m
+    us = ints[3:eend:3]
+    vs = ints[4:eend:3]
+    ws = ints[5:eend:3]
+    qs = ints[eend:]
 
-    adj = [[] for _ in range(n)]
-    for _ in range(m):
-        u = next(it)
-        v = next(it)
-        w = next(it)
-        if u != v:
-            adj[u].append((v, w))
-
-    queries = []  # (s, t) per query index
-    for _ in range(q):
-        queries.append((next(it), next(it)))
-
+    # Group queries by source, mark endpoints; s == t answers 0.
     ans = [-1] * q
-
-    # Group queries by source; s == t answers 0 without a search.
     groups = {}
     protected = bytearray(n)
-    for idx, (s, t) in enumerate(queries):
+    i = 0
+    for idx in range(q):
+        s = qs[i]
+        t = qs[i + 1]
+        i += 2
         protected[s] = 1
         protected[t] = 1
         if s == t:
@@ -40,114 +37,178 @@ def solve(inp, outp):
             f.write(("\n".join(map(str, ans)) + "\n").encode())
         return
 
-    # A node is kept if it is a query endpoint or branches (outdeg >= 2).
-    # Other nodes resolve through their single edge (chain), or not at all
-    # (outdeg 0, or a chain ending in a cycle: a dead end for our queries).
-    keep = bytearray(n)
-    for u in range(n):
-        if protected[u] or len(adj[u]) >= 2:
-            keep[u] = 1
+    # Outdegree and sole successor per node. Self-loops stay in the
+    # degree count: a lone self-loop resolves as a dead cycle below,
+    # and a self-loop beside a real edge just keeps that node, whose
+    # self-loop relaxes to nothing in Dijkstra (weights are >= 0).
+    deg = [0] * n
+    sole_v = [-1] * n
+    sole_w = [0] * n
+    for u, v, w in zip(us, vs, ws):
+        deg[u] += 1
+        sole_v[u] = v
+        sole_w[u] = w
 
-    # esc[u] for non-kept u: (exit_node, weight_from_u) or None.
-    esc = [None] * n
-    state = bytearray(n)  # 0 unvisited, 1 in stack, 2 done (non-kept only)
+    # Keep endpoints and branching nodes (deg >= 2). Every other node
+    # resolves through its sole edge to a kept exit, or to nothing if
+    # its chain ends at a sink or cycles forever (a dead end here:
+    # no query endpoint sits on it, so no shortest path needs it).
+    keep = bytearray(n)
+    esc_node = [-1] * n
+    esc_w = [0] * n
+    state = bytearray(n)
     for start in range(n):
-        if keep[start] or state[start]:
+        if protected[start] or deg[start] >= 2:
+            keep[start] = 1
+            continue
+        if state[start] or deg[start] == 0:
+            state[start] = 2
             continue
         path = []
         u = start
-        result = None
+        rn = -1
+        rw = 0
+        term = False
         while True:
-            if keep[u]:
-                result = esc[u] if False else result  # placeholder, set below
+            if protected[u] or deg[u] >= 2:
+                keep[u] = 1
+                term = True
                 break
             if state[u] == 2:
-                result = esc[u]
+                rn = esc_node[u]
+                rw = esc_w[u]
                 break
-            if state[u] == 1:
-                result = None  # cycle among chain nodes
-                break
-            if not adj[u]:
-                state[u] = 2
-                esc[u] = None
-                result = None
+            if state[u] == 1 or deg[u] == 0:
+                if deg[u] == 0:
+                    state[u] = 2
+                rn = -1
                 break
             state[u] = 1
             path.append(u)
-            u = adj[u][0][0]
-        # u is kept, done, or cyclic. Walk path backwards accumulating.
-        if keep[u]:
-            cur_node, cur_w = u, 0
+            u = sole_v[u]
+        if term:
+            cn, cw = u, 0
             for node in reversed(path):
-                cur_w += adj[node][0][1]
-                esc[node] = (cur_node, cur_w)
+                cw += sole_w[node]
+                esc_node[node] = cn
+                esc_w[node] = cw
                 state[node] = 2
-        elif result is not None:
-            cur_node, cur_w = result
+        elif rn >= 0:
+            cn, cw = rn, rw
             for node in reversed(path):
-                cur_w += adj[node][0][1]
-                esc[node] = (cur_node, cur_w)
+                cw += sole_w[node]
+                esc_node[node] = cn
+                esc_w[node] = cw
                 state[node] = 2
         else:
             for node in path:
-                esc[node] = None
+                esc_node[node] = -1
                 state[node] = 2
 
-    # Reduced graph on kept nodes (same ids, sparse).
+    # Reduced graph: kept nodes only, chains spliced into super-edges.
     radj = [[] for _ in range(n)]
-    for u in range(n):
+    for u, v, w in zip(us, vs, ws):
         if not keep[u]:
             continue
-        lst = radj[u]
-        for v, w in adj[u]:
-            if keep[v]:
-                lst.append((v, w))
-            else:
-                e = esc[v]
-                if e is not None:
-                    lst.append((e[0], w + e[1]))
-    adj = None
+        if keep[v]:
+            radj[u].append((v, w))
+        else:
+            e = esc_node[v]
+            if e >= 0:
+                radj[u].append((e, w + esc_w[v]))
 
-    dist = [0] * n
-    stamp = [0] * n
-    is_target = [0] * n
-    target_ans = [-1] * n
-    cur_stamp = 0
-    cur_target = 0
-
-    for s, qs in groups.items():
-        cur_stamp += 1
-        cur_target += 1
-        # Distinct targets for this source.
-        remaining = 0
-        for _, t in qs:
-            if is_target[t] != cur_target:
-                is_target[t] = cur_target
-                target_ans[t] = -1
-                remaining += 1
-        stamp[s] = cur_stamp
-        dist[s] = 0
-        heap = [(0, s)]
-        while heap and remaining:
-            d, u = heappop(heap)
-            if stamp[u] != cur_stamp or d != dist[u]:
-                continue
-            if is_target[u] == cur_target:
-                target_ans[u] = d
-                remaining -= 1
-                if not remaining:
-                    break
-            for v, w in radj[u]:
-                nd = d + w
-                if stamp[v] != cur_stamp:
-                    stamp[v] = cur_stamp
-                    dist[v] = nd
-                    heappush(heap, (nd, v))
-                elif nd < dist[v]:
-                    dist[v] = nd
-                    heappush(heap, (nd, v))
-        for idx, t in qs:
-            ans[idx] = target_ans[t]
+    # Dijkstra per source group, stopping when its targets settle.
+    # Fresh distance lists (C-speed fill) for few sources; stamp lists
+    # when there are many sources over a large node set.
+    push = heappush
+    pop = heappop
+    is_t = [0] * n
+    tans = [-1] * n
+    ct = 0
+    if len(groups) * n <= 500000:
+        for s, qlist in groups.items():
+            ct += 1
+            rem = 0
+            for _, t in qlist:
+                if is_t[t] != ct:
+                    is_t[t] = ct
+                    tans[t] = -1
+                    rem += 1
+            dist = [INF] * n
+            dist[s] = 0
+            heap = [(0, s)]
+            while heap and rem:
+                d, u = pop(heap)
+                if d != dist[u]:
+                    continue
+                if is_t[u] == ct:
+                    tans[u] = d
+                    rem -= 1
+                    if not rem:
+                        break
+                au = radj[u]
+                if len(au) == 1:
+                    v, w = au[0]
+                    nd = d + w
+                    if nd < dist[v]:
+                        dist[v] = nd
+                        push(heap, (nd, v))
+                else:
+                    for v, w in au:
+                        nd = d + w
+                        if nd < dist[v]:
+                            dist[v] = nd
+                            push(heap, (nd, v))
+            for idx, t in qlist:
+                ans[idx] = tans[t]
+    else:
+        dist = [0] * n
+        stamp = [0] * n
+        cs = 0
+        for s, qlist in groups.items():
+            ct += 1
+            cs += 1
+            rem = 0
+            for _, t in qlist:
+                if is_t[t] != ct:
+                    is_t[t] = ct
+                    tans[t] = -1
+                    rem += 1
+            stamp[s] = cs
+            dist[s] = 0
+            heap = [(0, s)]
+            while heap and rem:
+                d, u = pop(heap)
+                if stamp[u] != cs or d != dist[u]:
+                    continue
+                if is_t[u] == ct:
+                    tans[u] = d
+                    rem -= 1
+                    if not rem:
+                        break
+                au = radj[u]
+                if len(au) == 1:
+                    v, w = au[0]
+                    nd = d + w
+                    if stamp[v] != cs:
+                        stamp[v] = cs
+                        dist[v] = nd
+                        push(heap, (nd, v))
+                    elif nd < dist[v]:
+                        dist[v] = nd
+                        push(heap, (nd, v))
+                else:
+                    for v, w in au:
+                        nd = d + w
+                        if stamp[v] != cs:
+                            stamp[v] = cs
+                            dist[v] = nd
+                            push(heap, (nd, v))
+                        elif nd < dist[v]:
+                            dist[v] = nd
+                            push(heap, (nd, v))
+            for idx, t in qlist:
+                ans[idx] = tans[t]
 
     with open(outp, "wb") as f:
         f.write(("\n".join(map(str, ans)) + "\n").encode())
@@ -159,7 +220,7 @@ def main():
         solve(argv[1], argv[2])
         return
     if os.path.isdir("/input"):
-        names = os.listdir("/input")
+        names = sorted(os.listdir("/input"))
         if names:
             name = names[0]
             os.makedirs("/output", exist_ok=True)
@@ -168,7 +229,6 @@ def main():
             return
     if len(argv) == 2:
         solve(argv[1], argv[1].rsplit(".", 1)[0] + ".out")
-        return
 
 
 if __name__ == "__main__":
